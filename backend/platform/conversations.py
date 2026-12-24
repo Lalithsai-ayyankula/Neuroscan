@@ -1,4 +1,5 @@
 """Authenticated clinical intelligence routes. No patient text in URLs or audit events."""
+import re
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -32,6 +33,78 @@ class Question(Strict):
 class Study(Strict):
     id: UUID
     label: str
+
+
+class Lookup(Strict):
+    kind: Literal["patient","study","accession","record"]
+    identifier: str = Field(min_length=1,max_length=256)
+
+    @field_validator("identifier")
+    @classmethod
+    def validate_id(cls,value):
+        if not value.strip() or not value.isprintable():
+            raise ValueError("Enter an identifier")
+        return value.strip()
+
+
+class StandaloneRecord(Strict):
+    record: UUID
+    kind: Literal["mri","reports"]
+    state: str
+    sources: list[Source]
+
+
+class Match(Strict):
+    id: UUID
+    patient: str | None
+    study: str | None
+    accession: str | None
+    images: int
+    reports: int
+
+
+def matches(c,org,body):
+    # Only a fixed predicate enters the SQL. Never interpret a prompt as SQL.
+    predicate={
+        "patient":"p.external_id=%s",
+        "study":"s.study_id=%s",
+        "accession":"s.accession=%s",
+        "record":"""exists (select 1 from batch_items r join batch_jobs b on b.id=r.job
+                    where r.study=s.id and b.org=s.org and r.id=%s)""",
+    }[body.kind]
+    value=body.identifier
+    if body.kind=="record":
+        if re.fullmatch(r"[0-9a-fA-F]{8}",value):
+            # Resolve within this organization, including unlinked items in collision checks.
+            prefix=value.lower()
+            items=c.execute("""select i.id from batch_items i join batch_jobs j on j.id=i.job
+                    where j.org=%s and i.id between %s and %s limit 2""",
+                    (org,prefix+"-0000-0000-0000-000000000000",
+                     prefix+"-ffff-ffff-ffff-ffffffffffff")).fetchall()
+            if not items:
+                return []
+            if len(items)>1:
+                raise HTTPException(409,"Multiple records share this short ID. Copy the full record ID from Studies.")
+            value=str(items[0]["id"])
+        try:
+            value=str(UUID(value))
+        except ValueError:
+            raise HTTPException(422,"Enter the 8-character record ID or copy the full UUID from Studies.") from None
+        item=c.execute("""select i.id,i.state,j.kind from batch_items i
+            join batch_jobs j on j.id=i.job where i.id=%s and j.org=%s
+            and i.study is null and j.kind in ('mri','reports')""",(value,org)).fetchone()
+        if item:
+            sources=evidence(c,org,None,record=item["id"]) if item["state"]=="done" else []
+            return [StandaloneRecord(record=item["id"],kind=item["kind"],state=item["state"],sources=sources)]
+    return c.execute(f"""select s.id,p.external_id patient,s.study_id study,s.accession,
+           count(case when j.kind='mri' then 1 end) images,
+           count(case when j.kind='reports' then 1 end) reports
+        from studies s left join patients p on p.id=s.patient and p.org=s.org
+        left join batch_items i on i.study=s.id and i.state='done'
+        left join batch_jobs j on j.id=i.job and j.org=s.org
+        where s.org=%s and {predicate}
+        group by s.id,p.external_id,s.study_id,s.accession
+        order by s.study_id,s.id limit 51""",(org,value)).fetchall()
 
 
 class Thread(Context):
@@ -98,6 +171,21 @@ def router(user):
     @api.get("/sources",response_model=list[Source])
     def sources(u=Depends(user)):
         return LIBRARY
+
+    @api.post("/lookup",response_model=list[Match | StandaloneRecord])
+    def lookup(body:Lookup,u=Depends(user)):
+        with connect() as c:
+            rows=matches(c,u["org"],body)
+            audit(c,u,"intelligence.lookup."+body.kind,None)
+            return rows
+
+    @api.get("/studies/{study}/evidence",response_model=list[Source])
+    def study_evidence(study:UUID,u=Depends(user)):
+        with connect() as c:
+            scope(c,u,study)
+            sources=evidence(c,u["org"],study)
+            audit(c,u,"intelligence.evidence",study)
+            return sources
 
     @api.get("/studies",response_model=list[Study])
     def studies(u=Depends(user)):

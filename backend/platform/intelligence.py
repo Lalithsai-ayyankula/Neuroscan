@@ -90,16 +90,20 @@ def availability():
         return Availability(available=False,model=model,reason="Local model unavailable or not verified as local.")
 
 
-def evidence(c,org,study):
-    if study is None:
+def evidence(c,org,study,*,record=None):
+    if study is None and record is None:
         return []
-    rows=c.execute("""select i.id,i.study,j.org,r.id rid,r.method,r.body,e.fields,e.missing,
+    if record is not None and study is not None:
+        raise ValueError("Choose one evidence scope")
+    condition = ("i.id=%s and i.study is null" if record is not None
+                 else "i.study=%s and s.org=j.org")
+    rows=c.execute(f"""select i.id,i.study,j.org,r.id rid,r.method,r.body,e.fields,e.missing,
         a.id prediction,a.result,v.digest from batch_items i join batch_jobs j on j.id=i.job
-        join studies s on s.id=i.study and s.org=j.org
+        left join studies s on s.id=i.study and s.org=j.org
         left join reports r on r.item=i.id left join extraction_results e on e.report=r.id
         left join mri_images m on m.item=i.id left join mri_analyses a on a.image=m.id
         left join model_versions v on v.id=a.model
-        where i.study=%s and j.org=%s and i.state='done' order by i.id limit 41""",(study,org)).fetchall()
+        where {condition} and j.org=%s and i.state='done' order by i.id limit 41""",(record or study,org)).fetchall()
     if len(rows)>40:
         return []  # do not silently truncate a study
     sources=[]
@@ -108,7 +112,9 @@ def evidence(c,org,study):
         if row["study"]!=study or row["org"]!=org:
             raise ValueError("Context mismatch")
         item=str(row["id"])
-        origin=dict(study=str(study),item=item)
+        if record is not None and item!=str(record):
+            raise ValueError("Record mismatch")
+        origin=dict(study=str(study) if study is not None else None,item=item)
         if row["rid"]:
             doc=str(row["rid"])
             fields=row["fields"] or {}
@@ -138,6 +144,8 @@ def evidence(c,org,study):
             sources.append(Source(id="M"+doc,kind="prediction",title="MRI classifier",document=doc,
                 method=row["digest"],text=f"Predicted category: {result['predicted_class']}. Uncalibrated softmax: {values}. "
                 "This does not establish a diagnosis or lesion location.",**origin))
+    if record is not None:
+        return sources
     tasks=c.execute("""select t.id,t.item,t.status,t.discrepancy,x.comparison,x.explanation,x.evidence,
                       x.source_a,x.source_b
         from review_tasks t join batch_items i on i.id=t.item join batch_jobs j on j.id=i.job

@@ -236,7 +236,16 @@ export function PlatformMriReview({
         <dl className="mri-context-grid">
           <div>
             <dt>Record ID</dt>
-            <dd title={record.id}>{shortId(record.id)}</dd>
+            <dd title={record.id}>{shortId(record.id)}{' '}
+              <button type="button" className="link" onClick={async ()=>{
+                try {
+                  await navigator.clipboard.writeText(record.id)
+                  toast('Full record ID copied')
+                } catch {
+                  window.prompt('Copy the full record ID', record.id)
+                }
+              }}>Copy full ID</button>
+            </dd>
           </div>
           {record.study && (
             <div>
