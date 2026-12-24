@@ -1,132 +1,218 @@
+<div align="center">
+
 # NeuroScan AI
 
-For the authenticated batch MRI and clinical report workspace, see [Platform deployment and verification](PLATFORM.md). The original single-image installation instructions below use separate local data.
+**Brain MRI classification, report comparison and human review in one workspace**
 
-NeuroScan AI is an educational, explainable brain MRI review prototype. It classifies 2D MRI images into four dataset categories and presents Grad-CAM output, a model-output-grounded summary, human review, and evaluation results. It is **not** a medical diagnostic system and does not replace a qualified radiologist.
+[Quick start](#quick-start) · [Guided demo](#guided-demo) · [Model performance](#model-performance) · [Architecture](#architecture) · [Developer guide](#developer-guide)
 
-## Dataset setup
+</div>
 
-The application inspected and cloned `https://github.com/Sanvitha174/Mars-Shot-X-Dataset-`. The repository contains 5,712 JPEG images in `Training/glioma`, `Training/meningioma`, `Training/notumor`, and `Training/pituitary`. No separate test directory was present and no patient-level metadata was found.
+**When an MRI prediction and a written report disagree, what evidence should a reviewer check?** NeuroScan AI brings the original image, model probabilities, Grad-CAM overlay and extracted report fields together. Reviewers can trace a discrepancy back to its sources and record a decision.
+
+> [!IMPORTANT]
+> **Research prototype.** Use synthetic or de-identified examples only. The classifier processes individual 2D images. It cannot diagnose a patient, segment a lesion or replace radiologist interpretation.
+
+## What you can do
+
+| Workspace | Review task |
+| --- | --- |
+| **Worklist** | Track completed analyses, prediction distribution and review progress. |
+| **Single MRI & Bulk MRI** | Inspect four class probabilities and compare the original image with Grad-CAM. |
+| **Bulk reports** | Extract structured fields from CSV, XLSX, DOCX and PDF files. Inspect OCR output for scanned pages. |
+| **NeuroSync** | Compare linked records, inspect conflicting values and open both sources. |
+| **Human review** | Resolve ambiguous matches, defer cases and document decisions. |
+| **Clinical Intelligence** | Ask questions about available evidence with an optional local language model. |
+| **Processing & Model performance** | Inspect job attempts, retry failures and compare classifier results on held-out images. |
+
+## Quick start
+
+Use **Docker Desktop with Linux containers**, **Docker Compose**, **Python 3.11** and **Git**. The commands below use PowerShell and assume a new installation.
+
+### 1. Clone the repository
 
 ```powershell
-python scripts/prepare_data.py
+git clone https://github.com/Lalithsai-ayyankula/Neuroscan.git
+cd Neuroscan
 ```
 
-This creates an exact-byte-deduplicated fixed-seed split:
+### 2. Prepare the model files
 
-- Train: 70%
-- Validation: 15%
-- Held-out test: 15%
-- Seed: 42
+The platform mounts two local files read-only. **Neither file is included in Git.** Place a trusted, compatible checkpoint and its matching evaluation report at these paths, or [train and evaluate from source](#train-and-evaluate-from-source).
 
-The training script reads train and validation only. No patient identifiers or image-to-patient mapping were found in the raw folders, filenames, manifest or JPEG metadata audit. Patient-level independence cannot be established. Audit details are written to `data/prepared_manifest.json`.
+| Local path | Used by |
+| --- | --- |
+| `artifacts/model.pt` | ResNet50 inference and Grad-CAM |
+| `reports/classification_metrics.json` | Held-out performance dashboard |
 
-## Train
+<details>
+<summary><strong>Optional — enable local language features before first launch</strong></summary>
+
+Install [Ollama](https://ollama.com/download), open it on the Docker Desktop host and run these commands in the same PowerShell session as the launch command.
 
 ```powershell
-python scripts/train.py
-python scripts/evaluate.py
+ollama pull qwen2.5:1.5b
+$env:PLATFORM_LOCAL_LLM = "1"
+$env:PLATFORM_MODEL = "qwen2.5:1.5b"
 ```
 
-Training uses ResNet50 with ImageNet transfer learning, 224 x 224 RGB inputs, cross-entropy loss, AdamW, reproducible seeds, and CPU/GPU support. The best validation checkpoint is saved to `artifacts/model.pt`; history is saved to `artifacts/training_history.json`.
+The workers use `http://host.docker.internal:11434/api/chat`. Core MRI classification and manual review work with local language features disabled.
 
-## Run backend
+</details>
+
+### 3. Launch the workspace
 
 ```powershell
-python -m pip install -r requirements.txt
-uvicorn backend.app.main:app --reload
+foreach ($file in "artifacts/model.pt", "reports/classification_metrics.json") {
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing file: $file" }
+}
+if (!(Test-Path -LiteralPath .env.platform)) { python scripts/platform_setup.py }
+docker compose --env-file .env.platform -f docker-compose.platform.yml up -d --build --wait
+docker compose --env-file .env.platform -f docker-compose.platform.yml ps
 ```
 
-API documentation is available at `http://127.0.0.1:8000/docs`.
+Open **[NeuroScan AI on localhost:8090](http://localhost:8090/worklist)**. On first initialization, sign in as `admin` with the `ADMIN_PASSWORD` stored in your local `.env.platform`.
 
-## Run frontend
+> [!WARNING]
+> Keep `.env.platform` private and backed up. Replacing its storage key can make existing encrypted files unreadable. Never commit credentials, medical records or reviewer exports.
 
-```powershell
-cd frontend
-npm install
-npm run dev
+## Guided demo
+
+Use the [synthetic report and manifest examples](PLATFORM.md#demonstration-workflow) and a de-identified test image. Save the two example tables as separate CSV files.
+
+1. **Import the report.** In **Bulk reports**, upload the report CSV. Inspect the extracted study ID and date.
+2. **Link the image.** Set the manifest filename to match the image exactly. In **Bulk MRI**, upload the image and manifest together. Keep the shared study ID and the deliberately different dates.
+3. **Inspect the evidence.** Wait for processing to finish, then open **Studies**. Compare the original image, probability distribution and Grad-CAM overlay. The overlay highlights influential regions without establishing tumour boundaries.
+4. **Investigate the mismatch.** Open **NeuroSync** and compare the two study dates against their sources. If the list is empty, check that both jobs completed and that the study IDs match exactly. Matching records with no detected differences may produce no entry.
+5. **Record a decision.** In **Human review**, add a comment and resolve or defer the item. Return to **Worklist** to check review progress.
+
+## Model performance
+
+The original ResNet50 checkpoint was evaluated on **829 held-out images**. Both accuracy figures below use the same predictions and ground-truth labels.
+
+| Evaluation | Correct | Accuracy | What counts as correct |
+| --- | ---: | ---: | --- |
+| **Four-class** | 739 / 829 | **89.14%** | Exact match for glioma, meningioma, no tumor or pituitary |
+| **Binary** | 809 / 829 | **97.59%** | Match after grouping all three tumour categories together |
+
+Of the 90 four-class errors, 70 confused one tumour category with another. Grouping the categories removes those 70 errors without changing the model or applying another threshold.
+
+<details>
+<summary><strong>Confusion matrix and experimental comparison</strong></summary>
+
+Rows show the dataset label. Columns show the predicted class.
+
+| Actual / Predicted | Glioma | Meningioma | No tumor | Pituitary |
+| --- | ---: | ---: | ---: | ---: |
+| Glioma | **173** | 22 | 2 | 1 |
+| Meningioma | 13 | **169** | 13 | 5 |
+| No tumor | 1 | 1 | **211** | 1 |
+| Pituitary | 5 | 24 | 2 | **186** |
+
+With tumour as the positive group, the binary counts are 598 true positives, 211 true negatives, 3 false positives and 17 false negatives. Sensitivity is **97.24%** and specificity is **98.60%**.
+
+The [saved model comparison](frontend/src/headComparison.json) also records an experimental classifier head with 754 correct predictions (90.95%). It improved overall accuracy but correctly classified fewer no-tumor images (204 versus 211). The original checkpoint remains the baseline.
+
+</details>
+
+**Dataset limitations.** The [source dataset](https://github.com/Sanvitha174/Mars-Shot-X-Dataset-) contained 5,712 training JPEGs. Preparation removes exact byte duplicates and uses a 70/15/15 image split with seed 42. Patient identifiers were unavailable, so patient-level independence cannot be established. Near-duplicates may remain. These results do not establish clinical performance.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["React workspace"] --> Gateway["Nginx · port 8090"]
+    Gateway --> API["FastAPI"]
+    API --> DB[("PostgreSQL")]
+    DB --> Dispatch["Dispatcher"]
+    Dispatch --> Redis[("Redis")]
+    Redis --> Workers["Celery workers"]
+    Workers --> MRI["ResNet50 + Grad-CAM"]
+    Workers --> Reports["Report extraction + OCR"]
+    Workers -. optional .-> Ollama["Local Ollama"]
+    Workers --> DB
 ```
 
-Open `http://127.0.0.1:5173`.
+PostgreSQL stores organization-scoped records and job state. Redis carries task IDs. Workers process MRI images, extract report fields and compare records in the background. See the [platform guide](PLATFORM.md) for access roles, storage, job controls and API routes.
 
-## Docker
+## Developer guide
+
+### Train and evaluate from source
+
+Use a **fresh checkout** for training. Preparation replaces generated splits, training writes `artifacts/model.pt` and evaluation replaces the local metrics and prediction files. Preserve any existing checkpoint before running these commands.
 
 ```powershell
-docker compose up --build
+git clone https://github.com/Sanvitha174/Mars-Shot-X-Dataset-.git data/raw
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/prepare_data.py
+.\.venv\Scripts\python.exe scripts/train.py
+.\.venv\Scripts\python.exe scripts/evaluate.py
 ```
 
-The frontend is exposed on port 8080 and the backend API on port 8000. The frontend reverse-proxies API and image requests to the backend.
+The preparation script expects `data/raw/Training/` with `glioma`, `meningioma`, `notumor` and `pituitary` subfolders. Training uses ImageNet transfer learning, 224 × 224 RGB inputs, cross-entropy loss and AdamW. Validation selects the checkpoint. Retraining can produce different results.
 
-## Results page quality assurance
+| Output | Contents |
+| --- | --- |
+| `data/prepared_manifest.json` | Split and duplicate audit |
+| `artifacts/training_history.json` | Training and validation history |
+| `reports/classification_metrics.json` | Four-class and binary metrics |
+| `reports/test_predictions.csv` | Individual predictions and ground-truth labels |
 
-From Analysis History open a report, then choose **Run quality check** in AI Quality Assurance. This uses two Ollama calls, a seven-criterion 1?5 summary rubric and individual assessments of the report warnings. No quality score is produced on failure. Read the [rubric, prompt references and reproduction guide](QUALITY_ASSURANCE.md). The existing five-criterion benchmark remains available on Evaluation Metrics.
+Return to [launch the workspace](#3-launch-the-workspace) once the files are ready.
 
-## Evaluation
+### Frontend checks
 
-Run `POST /api/evaluation/run-classification` or `python scripts/evaluate.py`. Metrics are saved to `reports/classification_metrics.json`; per-image held-out predictions, false positives, and false negatives are saved to `reports/test_predictions.csv`.
-
-Run `POST /api/evaluation/run-summary-judge` to evaluate generated summaries. With no provider selected and without `LLM_JUDGE_API_KEY` and `LLM_JUDGE_ENDPOINT`, the system uses a clearly marked deterministic local fallback. Optional OpenAI-compatible configuration:
-
-```powershell
-$env:LLM_JUDGE_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "Provider key" -AsSecureString)).Password
-$env:LLM_JUDGE_ENDPOINT="https://api.example.com/v1/chat/completions"
-$env:LLM_JUDGE_MODEL="model-name"
-```
-
-Human workflow decisions are available through `POST /api/reviews`. Summary rubric scores can be submitted through `POST /api/evaluation/human-validation` after a judge run; scores are validated to 0–5 and require an existing summary/judge result. `GET /api/evaluation/summary` reports criterion averages, judge failures, human-vs-judge mean absolute error, and disagreements (an absolute criterion difference of at least two points). `GET /api/evaluation/summaries` returns generated summaries with their latest judge results. The dashboard provides the manual score form and displays comparisons; human scores are never represented as verified until entered by a reviewer.
-
-Download the combined JSON report from `GET /api/evaluation/report`. The classification-only report is available at `GET /api/evaluation/classification`; per-image predictions can be downloaded from `GET /api/evaluation/predictions.csv`.
-
-The backend Docker image installs CPU-only PyTorch; use a host/PyTorch setup for GPU training. Run the backend API integration and unit tests with `python -m pytest tests -q`. Build and type-check the frontend with `cd frontend; npm run build`.
-
-## Safety limitations
-
-Use de-identified research examples on a trusted local machine. The prototype has no access controls. Upload validation checks image format and size only. Configuring an external judge sends the summary, analysis ID, prediction, confidence and probabilities to the configured provider. The image itself stays local.
-
-- 2D image classification only
-- No 3D MRI review or lesion segmentation
-- Grad-CAM is an explanation of model influence, not tumour-boundary evidence
-- Training/test leakage cannot be excluded across unlabelled near-duplicates; exact duplicates are audited and removed from prepared data
-- A human radiologist must interpret the result
-
-## Reviewing evaluation results
-
-See [the implementation audit](IMPLEMENTATION_STATUS.md) for verification and outstanding limitations. To reuse the supplied checkpoint and data, skip preparation and training. Training writes to the checkpoint path. Install pytest and httpx separately for tests.
-
-After analysis, open Model Evaluation and run the summary judge. The external response must contain five integer scores from 0 through 5, their exact total, an issues array of strings and a reasoning string. Invalid responses record a failure and use local scoring. Local accuracy counts matching template lines for ID, category, confidence, ordered probabilities and observation. Other local criteria use section and keyword heuristics. These scores measure template consistency and cannot establish clinical correctness.
-
-Check stored probabilities against the summary, enter each score independently and add disagreement notes. The judge rubric starts collapsed. MAE averages absolute differences over five criteria per submission, then over submissions. Source-specific averages use the latest judgment per summary. Comparisons retain the judgment saved with each submission. Startup adds a nullable evaluation_id to human_validation. Older rows without a known judgment use the latest result for backward compatibility. Re-run the judge to update old summary scores. Older summaries may lack the status line.
-
-
-## Reproducing the 23 December 2026 evaluation
-
-Use the supplied checkpoint and prepared data. From the project root in PowerShell, after installing the backend requirements and frontend packages, run the following. Evaluation replaces the two classification reports.
+Use Node.js 24 and run from the repository root.
 
 ```powershell
-$env:OMP_NUM_THREADS="4"
-python scripts/evaluate.py
-python -m pip install pytest httpx playwright
-python -m pytest tests -q
-npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend test
 npm.cmd --prefix frontend run lint
+npm.cmd --prefix frontend run build
 ```
 
-| Target | Definition | Result |
-|---|---|---|
-| Four-class accuracy | Exact top class matches divided by all test images | 739/829 = 89.14% |
-| Binary accuracy | Correct abnormal or No Tumor assignments divided by all test images | 809/829 = 97.59% |
+### Single-image research tools
 
-Both use the same argmax and folder labels. The positive group combines glioma, meningioma and pituitary. There is no additional threshold. Of 90 four-class errors, 70 confuse two positive subtypes. The remaining 20 are 3 false positives and 17 false negatives. TP is 598 and TN is 211. Sensitivity is 97.24% and specificity is 98.60%. JSON accuracy is four-class and binary_abnormality.accuracy is binary. The CSV regression test recomputes the counts from true_class and predicted_class.
+<details>
+<summary><strong>Local development, summary generation and judge verification</strong></summary>
 
-## AI-written review summaries
+The following tools use the separate SQLite research app. Its history is independent of the authenticated platform on port 8090. Keep this unauthenticated app on loopback and use synthetic or de-identified inputs only.
+
+After installing the Python dependencies in a virtual environment and running the frontend installation above, start the API and Vite in separate terminals at the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+```powershell
+npm.cmd --prefix frontend run dev
+```
+
+Open the local URL printed by Vite. The [API documentation](http://127.0.0.1:8000/docs) is available while the backend runs.
+
+#### Summary quality and evaluation
+
+From Analysis History, open a report and choose **Run quality check**. This uses two Ollama calls for a seven-criterion summary check and individual warning assessments. A failed request produces no quality score. The separate five-criterion benchmark is available in Model Evaluation.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/evaluation/run-classification` | Recompute metrics using the prepared test split |
+| `POST /api/evaluation/run-summary-judge` | Evaluate stored summaries with the configured provider |
+| `POST /api/evaluation/human-validation` | Save independent scores and comments |
+| `GET /api/evaluation/summary` | Inspect averages, failures and disagreements |
+| `GET /api/evaluation/report` | Download the combined evaluation report |
+
+
+#### AI-written review summaries
 
 New uploads request the observation, recommendation and limitations from local Ollama. The application preserves the exact classifier values in the header. Ollama receives the top class and rounded class probabilities, without images or filenames. The summary model uses `OLLAMA_SUMMARY_MODEL`, then `OLLAMA_MODEL`, then `qwen2.5:1.5b`. Install and pull the model as described below. The judge provider setting is independent. Both tasks use `OLLAMA_ENDPOINT`, so keep it pointed at a trusted local server.
 
 Saved analyses retain their original wording. Check Summary source for the generation model or a template label. Missing service, timeout, rejected output or isolated verification mode uses the template fallback. Automated checks cannot guarantee factual accuracy. Review the text against the model output. If generation and judging share a model, scores are self-evaluations.
 
-## Optional local Ollama judge
+#### Optional local Ollama judge
 
-Install [Ollama](https://ollama.com/download) and open the application. If the service is stopped, run `ollama serve` in a separate terminal. Use the following PowerShell commands in the project root. Skip the pull if the model already appears in `ollama list`.
+Activate the virtual environment with `.\.venv\Scripts\Activate.ps1` in each research shell. Install [Ollama](https://ollama.com/download) and open the application. If the service is stopped, run `ollama serve` in a separate terminal. Use the following PowerShell commands in the project root. Skip the pull if the model already appears in `ollama list`.
 
 ```powershell
 ollama pull qwen2.5:1.5b
@@ -134,23 +220,23 @@ ollama list
 $env:LLM_JUDGE_PROVIDER = "ollama"
 $env:OLLAMA_ENDPOINT = "http://127.0.0.1:11434/api/chat"
 $env:OLLAMA_MODEL = "qwen2.5:1.5b"
-python scripts/verify_judge.py --summary-id fcd630ea-7b69-48d4-8de0-b8a9d6eba8c0
+python scripts/verify_judge.py --summary-id (Read-Host "Stored analysis ID")
 python -m uvicorn backend.app.main:app --reload
 ```
 
-Use an ID from your own analysis history if the sample is absent. For new installations start the backend, analyse an image and run the verification command in a shell with the same environment. In the frontend open Model Evaluation and check the configured provider before running the batch. Each run appends records. The dashboard uses the latest result per summary. Human reviewer submissions are counted separately.
+For new installations start the backend, analyse an image and run the verification command in a shell with the same environment. In the frontend open Model Evaluation and check the configured provider before running the batch. Each run appends records. The dashboard uses the latest result per summary. Human reviewer submissions are counted separately.
 
 The endpoint is the full native chat URL and defaults to the loopback address above. Use a trusted local model and endpoint. Ollama receives the generated summary and model evidence without the image or external API key. NeuroScan sends the existing rubric with a [JSON schema](https://docs.ollama.com/capabilities/structured-outputs) and validates all five scores, their sum, issues and reasoning. Connection and read timeouts are 5 and 120 seconds. Missing models, failed requests and invalid responses produce a marked deterministic fallback with an error. The verification command fails unless a new valid Ollama judgment is stored.
 
-For Docker Desktop set `$env:OLLAMA_ENDPOINT = "http://host.docker.internal:11434/api/chat"` before starting Compose and ensure the host service is reachable from the container. The isolated browser verification stack deliberately forces deterministic scoring. No Ollama installation is required for normal deterministic use. Set `$env:LLM_JUDGE_PROVIDER = "deterministic"` and restart the backend to force it. Remove the provider override to restore automatic external or deterministic selection.
+No Ollama installation is required for normal deterministic use. Set `$env:LLM_JUDGE_PROVIDER = "deterministic"` and restart the backend to force it. Remove the provider override to restore automatic external or deterministic selection.
 
 Two stored summaries were evaluated locally with qwen2.5:1.5b. Both validated at 25/25. This small integration check establishes neither judge reliability nor clinical accuracy.
 
-## Verify one external judge request
+#### Verify one external judge request
 
 Clear any local override with `Remove-Item Env:LLM_JUDGE_PROVIDER -ErrorAction SilentlyContinue`.
 
-Live verification remains pending because all three environment variables were absent. Set them in the backend shell using the example above with your trusted HTTPS chat completions endpoint and actual model. Keep keys out of frontend environment files and shell history. With the local backend running against the same database, select a de-identified generated summary.
+External verification remains pending. Set LLM_JUDGE_ENDPOINT, LLM_JUDGE_MODEL and LLM_JUDGE_API_KEY privately in the backend and verification shells. Use a trusted HTTPS chat completions endpoint. The provider receives summary text, the analysis ID and classifier outputs. The image stays local. Keep keys out of frontend environment files and shell history. With the local backend running against the same database, select a de-identified generated summary.
 
 ```powershell
 $api = "http://127.0.0.1:8000/api"
@@ -162,9 +248,9 @@ Remove-Item Env:LLM_JUDGE_API_KEY
 
 Only a newly persisted external_llm record passes. Missing configuration stops before submission. A request failure, timeout or invalid response saves a deterministic_fallback row with a failure marker and exits unsuccessfully. The CLI shares the application's judge code and sends one summary. The dashboard batch action processes all summaries. Avoid sending private data.
 
-## Independent reviewer protocol
+#### Independent reviewer protocol
 
-1. Use the same selected analysis IDs for each reviewer. Two existing generated examples are fcd630ea-7b69-48d4-8de0-b8a9d6eba8c0 and f625ffef-2e47-427c-b54a-5f84409aae53. Record their judgment IDs and keep the judge unchanged during review.
+1. Use the same selected analysis IDs for each reviewer. Record their judgment IDs and keep the judge unchanged during review.
 2. In Model Evaluation, find each ID under Human reviewer evaluation. Enter a reviewer pseudonym. Keep the rubric collapsed while scoring. Compare the summary to the displayed output. Give 0 for absent or wholly inadequate, 3 for partly satisfactory and 5 for fully satisfactory, using intermediate integers for partial differences.
 3. Rate accuracy, completeness, freedom from invented findings, clarity and cautious wording. Enter comments, attest only to your own independent assessment, then save once per selected judgment. Open the rubric after submission. Without attestation the submission is unverified.
 4. Download the independent reviewer report or run the command below. Only attested, judgment-linked submissions qualify. Identity is self-declared. Test mode overrides attestation. Only external LLM pairs contribute to human_llm_mae. Local Ollama pairs contribute separately to human_ollama_mae. Zero eligible pairs gives null. The general report includes all origins.
@@ -175,13 +261,4 @@ Invoke-WebRequest http://127.0.0.1:8000/api/evaluation/reviewer-report -OutFile 
 
 No genuine reviewer submissions were available at audit time. Human versus LLM agreement remains unevaluated.
 
-## Docker browser verification
-
-The isolated Compose stack passed with Docker Desktop, Compose v5.3.1 and Chromium. Use free ports 8000 and 8080 and Compose with support for !override. The verification overlay disables provider calls, uses container-local SQLite and uploads, and mounts prepared data, checkpoint and reports read-only. Run classification on the host first.
-
-```powershell
-python -m playwright install chromium
-docker compose -p neuroscanverify -f docker-compose.yml -f docker-compose.verify.yml up -d --build --wait
-python scripts/verify_browser.py
-docker compose -p neuroscanverify -f docker-compose.yml -f docker-compose.verify.yml down
-```
+</details>
