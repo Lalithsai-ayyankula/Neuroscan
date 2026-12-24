@@ -1,0 +1,29 @@
+.ci{display:grid;grid-template-columns:minmax(205px,24%) minmax(0,1fr);background:white;border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 4px 16px #15273c06;line-height:1.55}
+.ci-history{background:#f8fafb;border-right:1px solid var(--line);padding:20px;max-height:78vh;overflow:auto}
+.ci-history label,.ci-history h3{display:block;font-size:13px;font-weight:600;margin:22px 0 8px}
+.ci-history select{width:100%;margin-top:8px;background:white}
+.ci-recent,.ci-welcome button{display:block;width:100%;text-align:left;padding:11px 12px;font-size:13px;color:var(--ink);border-radius:6px;background:transparent;border:1px solid transparent}
+.ci-recent:hover,.ci-welcome button:hover{background:var(--wash);border-color:#c2e2df}
+.ci-main{padding:22px;min-width:0;overflow-wrap:anywhere}
+.ci-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:15px}
+.ci-heading strong{font-size:17px;color:var(--navy)}
+.ci small{display:block;font-size:12px;color:var(--muted);margin-top:5px}
+.ci-heading small,.ci-welcome svg,.ci a{color:var(--teal)}
+.ci-log{height:clamp(370px,52vh,690px);overflow:auto;overscroll-behavior:contain;padding:14px 4px}
+.ci-welcome{max-width:580px;margin:16px auto}
+.ci-welcome h3{font-size:21px;letter-spacing:-.4px;margin:10px 0}
+.ci-welcome p{color:var(--muted);margin-bottom:18px}
+.ci-welcome button{border-color:var(--line);margin:7px 0;background:white}
+.ci article{padding:14px 16px;margin:10px 0;border-radius:8px;border:1px solid var(--line)}
+.ci article p{white-space:pre-wrap;color:var(--ink);margin:8px 0}
+.ci .ci-user{margin-left:12%;background:var(--wash);border-color:transparent}
+.ci form{display:flex;gap:10px;align-items:center;border:1px solid #bbcbd5;border-radius:9px;padding:8px;margin:12px 0}
+.ci form:focus-within{border-color:var(--teal)}
+.ci form textarea{flex:1;min-width:0;resize:vertical;max-height:190px;font:inherit;padding:8px;border:0;outline:0;background:white}
+.ci-ref,.ci-library{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.ci summary{cursor:pointer;color:var(--teal);font-size:13px;font-weight:600}
+.ci-ref a{display:inline-block;margin-top:8px}
+.ci-notice{background:#fff6e5;padding:12px}
+.ci-compact{display:block;margin-top:20px}
+.ci-compact .ci-log{height:330px}
+@media(max-width:950px){.ci{display:block}.ci-history{max-height:205px;border-right:0;border-bottom:1px solid var(--line)}.ci-main,.ci-history{padding:14px}.ci-history label{margin-top:10px}.ci-log{height:410px}}

@@ -1,0 +1,1 @@
+"""Isolated NeuroScan batch platform."""

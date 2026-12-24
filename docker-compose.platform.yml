@@ -1,0 +1,78 @@
+name: neuroscan-platform
+x-base: &base
+  image: neuroscan-platform
+  user: "10001:10001"
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  environment: &env
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run platform_setup.py}
+    STORAGE_KEY: ${STORAGE_KEY:?run platform_setup.py}
+    RETENTION_DAYS: ${RETENTION_DAYS:-30}
+    OLLAMA_MODEL: ${PLATFORM_MODEL:-qwen2.5:1.5b}
+    PLATFORM_REVIEW_FLAG_THRESHOLD: ${PLATFORM_REVIEW_FLAG_THRESHOLD:-0.60}
+    OLLAMA_ENDPOINT: http://host.docker.internal:11434/api/chat
+    LLM_JUDGE_PROVIDER: ollama
+    PLATFORM_LOCAL_LLM: ${PLATFORM_LOCAL_LLM:-0}
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  volumes:
+    - ./backend:/app/backend:ro
+    - ./scripts:/app/scripts:ro
+    - ./tests:/app/tests:ro
+    - ./artifacts/model.pt:/app/artifacts/model.pt:ro
+    - ./reports/classification_metrics.json:/app/reports/classification_metrics.json:ro
+  restart: unless-stopped
+services:
+  db:
+    restart: unless-stopped
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: neuroscan
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD","pg_isready","-U","postgres","-d","neuroscan"]
+      interval: 3s
+      retries: 25
+  redis:
+    restart: unless-stopped
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes: [broker:/data]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 3s
+      retries: 25
+  backend:
+    <<: *base
+    build: {context: ., dockerfile: Dockerfile.platform}
+    command: uvicorn backend.platform.api:app --host 0.0.0.0 --port 8000 --no-access-log
+    environment:
+      <<: *env
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run platform_setup.py}
+  dispatch:
+    <<: *base
+    command: python -m backend.platform.dispatch
+  ocr:
+    <<: *base
+    command: celery -A backend.platform.jobs worker -Q ocr -c ${OCR_WORKERS:-2} --loglevel=WARNING
+  mri:
+    <<: *base
+    command: celery -A backend.platform.jobs worker -Q mri -c ${MRI_WORKERS:-1} --loglevel=WARNING
+  llm:
+    <<: *base
+    command: celery -A backend.platform.jobs worker -Q llm -c ${LLM_WORKERS:-1} --loglevel=WARNING
+  reports:
+    <<: *base
+    command: celery -A backend.platform.jobs worker -Q reports -c ${REPORT_WORKERS:-2} --loglevel=WARNING
+  frontend:
+    restart: unless-stopped
+    build:
+      context: frontend
+      args: {VITE_PLATFORM: "1"}
+    ports: ["127.0.0.1:8090:80"]
+    depends_on: [backend]
+volumes:
+  pg:
+  broker:
